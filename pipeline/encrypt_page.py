@@ -89,10 +89,25 @@ SHELL = """<!DOCTYPE html>
         await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]),
         { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
 
+      // Replace the gate only after the browser has finished reading the gate page, and only
+      // once. A remembered key decrypts while the browser is still running this script; then
+      // document.open() does nothing and the story is written under the gate. The reader types
+      // the password, and the second write runs the story's scripts again in the same window,
+      // where their top-level const declarations already exist, so they stop and no figure is
+      // drawn. Wait for DOMContentLoaded, not load: load also waits for the gate's fonts.
+      const parsed = new Promise((done) => {
+        if (document.readyState !== "loading") done();
+        else document.addEventListener("DOMContentLoaded", done, { once: true });
+      });
+      let opened = false;
+
       async function open(key) {
         const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, body);
         const html = new TextDecoder().decode(plain);
         try { localStorage.setItem(STORE, btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("raw", key))))); } catch (e) {}
+        await parsed;
+        if (opened) return;
+        opened = true;
         document.open(); document.write(html); document.close();
       }
 
