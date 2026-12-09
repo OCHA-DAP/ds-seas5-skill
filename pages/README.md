@@ -96,8 +96,9 @@ listed country has all six files and that the set has at least 90% of the live c
 only then `current.json`, so pages opened after the upload ends show the new set, and a
 failed upload never shows (run it again). Old version folders stay
 on blob; delete them by hand now and then. `download` fetches the live version for local
-work. The Pages deploy stops if the issuer or blob setup is missing (see
-`deploy-pages.yml`), so a broken setup never replaces a working site.
+work. On the first deploy of this setup (while the live `/enso/` still carries its own
+slides) any problem with the issuer or blob stops the deploy, so the old page stays. Once
+the live page reads blob, problems only warn (see `deploy-pages.yml`).
 
 Add `--recompute` only if the ERA5 record itself moved (new year of data).
 `pages/{png,tls,ner}-enso/` are redirect stubs kept so shared links survive.

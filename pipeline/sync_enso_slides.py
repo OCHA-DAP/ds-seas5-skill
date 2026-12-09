@@ -34,8 +34,8 @@ used to download. Nothing reads them once the token-issuer page is live.
     uv run python pipeline/sync_enso_slides.py upload [--allow-shrink]
     uv run python pipeline/sync_enso_slides.py download [--dest DIR]
 
-Upload needs DSCI_AZ_BLOB_DEV_SAS_WRITE; download only the read SAS
-(DSCI_AZ_BLOB_DEV_SAS).
+Upload needs DSCI_AZ_BLOB_DEV_SAS_WRITE and the read SAS DSCI_AZ_BLOB_DEV_SAS
+(it reads the live current.json for its checks); download only the read SAS.
 """
 
 import argparse
@@ -120,8 +120,10 @@ def _check_complete(files: list[Path], manifest: dict,
                          f"{', '.join(missing[:5])}: rerun the render")
     try:
         live = json.loads(_get(CURRENT))
-    except ResourceNotFoundError:            # first upload in this layout
-        return
+    except ResourceNotFoundError as e:
+        if getattr(e, "error_code", None) != "BlobNotFound":
+            raise                            # not a missing file: no read access
+        return                               # first upload in this layout
     n_live = len(live.get("countries", []))
     if not allow_shrink and len(isos) < MIN_SHARE * n_live:
         raise SystemExit(f"{len(isos)} countries against {n_live} live: did "

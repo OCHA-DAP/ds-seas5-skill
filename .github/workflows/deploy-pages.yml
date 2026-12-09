@@ -82,37 +82,34 @@ jobs:
           test -f site/app/data/hnrp_drought.json && test -f site/app/raster/data/meta.json
           test -f site/app/cma/data/skill_matrix.json
           test -f site/enso/index.html
-      # /enso/ reads its slides from blob through the token issuer. Before the live page
-      # does (the first deploy of this setup), a setup fault (the issuer does not know
-      # the app, or blob has no readable current.json) stops the deploy, so the old page
-      # with its own slides stays. Once the live page reads blob, stopping the deploy
-      # would keep nothing working and would hold back the monthly forecast, so every
-      # problem only warns.
+      # /enso/ reads its slides from blob through the token issuer. While the live page
+      # still carries its own slides (the first deploy of this setup), any problem here
+      # stops the deploy, so the old page stays. Once the live page reads blob, stopping
+      # the deploy would keep nothing working and would hold back the monthly forecast,
+      # so every problem only warns.
       - name: Check the ENSO slides answer through the token issuer
         run: |
-          warn() { echo "::warning::$1"; exit 0; }
-          fail() { echo "::error::$1"; exit 1; }
-          live=$(curl -s --max-time 30 --retry 2 "https://ocha-dap.github.io/ds-seas5-skill/enso/" || true)
+          live=$(curl -sL --max-time 30 --retry 2 "https://ocha-dap.github.io/ds-seas5-skill/enso/" || true)
           case "$live" in
-            *chd-ds-token-issuer*) fault() { warn "$1"; } ;;
-            *) fault() { fail "$1"; } ;;
+            *chd-ds-token-issuer*) problem() { echo "::warning::$1"; exit 0; } ;;
+            *) problem() { echo "::error::$1 (the live /enso/ still has its own slides; this deploy stops so it stays)"; exit 1; } ;;
           esac
           get() { curl -s --max-time 30 --retry 2 --compressed -o "$1" -w '%{http_code}' "$2"; }
           code=$(get tok.json "https://chd-ds-token-issuer.azurewebsites.net/api/token?app=seas5-skill&tier=enso-slides") \
-            || warn "the token issuer did not answer: /enso/ shows no slides until it does"
-          [ "$code" = 400 ] && fault "the token issuer does not know seas5-skill/enso-slides: deploy its allow-list entry (ds-geospatial-impact-estimates, token-issuer/) from main"
-          [ "$code" = 200 ] || warn "the token issuer answered $code"
+            || problem "the token issuer did not answer: /enso/ shows no slides until it does"
+          [ "$code" = 400 ] && problem "the token issuer does not know seas5-skill/enso-slides: deploy its allow-list entry (ds-geospatial-impact-estimates, token-issuer/) from main"
+          [ "$code" = 200 ] || problem "the token issuer answered $code"
           base=$(jq -er '.base_url + "/" + .platinum_dir' tok.json 2>/dev/null) \
             && sas=$(jq -er .sas tok.json 2>/dev/null) \
-            || warn "the token issuer's reply was not a token"
-          code=$(get current.json "$base/current.json?$sas") || warn "blob did not answer"
-          [ "$code" = 404 ] && fault "no current.json on blob: run pipeline/sync_enso_slides.py upload"
-          [ "$code" = 403 ] && fault "a new token cannot read current.json: the issuer's folder for seas5-skill is wrong"
-          [ "$code" = 200 ] || warn "current.json answered $code"
-          ver=$(jq -er .version current.json 2>/dev/null) || fault "current.json names no version"
+            || problem "the token issuer's reply was not a token"
+          code=$(get current.json "$base/current.json?$sas") || problem "blob did not answer"
+          [ "$code" = 404 ] && problem "no current.json on blob: run pipeline/sync_enso_slides.py upload"
+          [ "$code" = 403 ] && problem "a new token cannot read current.json: the issuer's folder for seas5-skill is wrong"
+          [ "$code" = 200 ] || problem "current.json answered $code"
+          ver=$(jq -er .version current.json 2>/dev/null) || problem "current.json names no version"
           for f in NER_slide1.svg NER_fr.pdf; do
             code=$(curl -s --max-time 30 --retry 2 -I -o /dev/null -w '%{http_code}' "$base/$ver/$f?$sas") || code=none
-            [ "$code" = 200 ] || echo "::warning::$ver/$f answered $code through the token issuer"
+            [ "$code" = 200 ] || problem "$ver/$f answered $code through the token issuer"
           done
           rm -f tok.json current.json
       - uses: actions/configure-pages@v5

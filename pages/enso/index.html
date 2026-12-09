@@ -212,6 +212,7 @@
         }
         tok = { base: `${t.base_url}/${t.platinum_dir}/`, sas: t.sas, until: exp - 3600e3 };
         try { localStorage.setItem(TOKEN_KEY, JSON.stringify(tok)); } catch { /* storage blocked */ }
+        pdfHref();
         return tok;
       })().finally(() => { tokPending = null; });
     }
@@ -219,6 +220,12 @@
   }
   const blobUrl = (t, name) =>
     `${t.base}${name === "current.json" ? name : `${version}/${name}`}?${t.sas}`;
+  // The PDF link's own address, for right-click and copy-link (the click handler builds
+  // its own). It follows the current token and stops working when that expires.
+  function pdfHref() {
+    const a = $("pdf");
+    if (!LOCAL && version && a.dataset.file) a.href = tok ? blobUrl(tok, a.dataset.file) : "#";
+  }
   // Fetch one file of the slide set. A 403 means the token expired or was revoked:
   // get a new one (unless another request already did) and try once more.
   async function blobFetch(name) {
@@ -345,11 +352,8 @@
     pdf.setAttribute("download", `enso_${iso3}${sfx}.pdf`);
     pdf.hidden = false;
     if (LOCAL) { pdf.href = `slides/${file}`; return; }
-    // The click handler builds its own address; this one is for right-click and copy-link
-    // (it stops working when the token expires, within 24 h).
-    pdf.href = tok ? blobUrl(tok, file) : "#";
-    token().then((t) => { if (pdf.dataset.file === file) pdf.href = blobUrl(t, file); })
-      .catch(() => { /* the slides show the failure */ });
+    pdfHref();
+    token().catch(() => { /* the slides show the failure */ });   // a new token updates the link
   }
 
   let pdfTimer = 0;
@@ -399,7 +403,7 @@
   ready = true;
   const fromUrl = (params.get("country") || "").toUpperCase();
   show(valid.has(fromUrl) ? fromUrl : (valid.has("AFG") ? "AFG" : countries[0].iso3));
-  if (fromUrl || lang !== "en") syncUrl();
+  if (fromUrl || lang !== "en" || params.has("lang")) syncUrl();
 })();
 </script>
 </body>

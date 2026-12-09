@@ -311,7 +311,8 @@ STEPS = {
 def main() -> None:
     if STEP not in STEPS:
         raise SystemExit(f"unknown step {STEP!r}; one of {sorted(STEPS)}")
-    for v in ("DSCI_AZ_DB_PROD_HOST", "DSCI_AZ_DB_DEV_HOST", "DSCI_AZ_BLOB_DEV_SAS_WRITE"):
+    for v in ("DSCI_AZ_DB_PROD_HOST", "DSCI_AZ_DB_DEV_HOST", "DSCI_AZ_BLOB_DEV_SAS_WRITE",
+              "DSCI_AZ_BLOB_DEV_SAS"):
         if not os.environ.get(v):
             raise SystemExit(f"{v} is not set — the cluster policy should inject the dsci secrets")
     print(f"step={STEP} issued={ISSUED} cma={CMA} workers={WORKERS} enso={ENSO} root={ROOT}",
