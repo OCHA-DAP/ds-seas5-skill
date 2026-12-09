@@ -65,10 +65,19 @@ directly to update.
 `pages/enso/` is a country-selector page (dropdown with English/French country names;
 selection and language land in `?country=ISO3&lang=fr`) over per-country slide pairs —
 inline SVGs with selectable text plus vector PDFs, EN + FR. **The slides are not in
-git**: ~700 MB of `{ISO3}_slide{1,2}[_fr].svg` + `{ISO3}[_fr].pdf` + `countries.json`
-live on the dev `projects` blob under `ds-seas5-skill/processed/enso_slides/`, and the
-Pages deploy downloads them into the artifact (`pipeline/sync_enso_slides.py download`,
-using the repo's `DSCI_AZ_BLOB_DEV_SAS` secret). French country names:
+git** and not in the Pages artifact: ~730 MB of `{ISO3}_slide{1,2}[_fr].svg` +
+`{ISO3}[_fr].pdf` live on the dev `projects` blob under
+`ds-seas5-skill/processed/enso_slides/`, one folder per upload (`<version>/`, the upload
+time in UTC), with `current.json` naming the live version and listing the countries and
+issuance. The page asks the team's token issuer (`chd-ds-token-issuer`,
+`?app=seas5-skill&tier=enso-slides`) for a read-only SAS for that folder alone, valid 24 h,
+keeps it in `localStorage` (at most 23 h), and loads `current.json` and each slide straight
+from blob. SVGs and `current.json` are stored gzip-compressed. Files in a version folder
+carry a year's cache header, but the token is part of each address, so a browser reuses a
+file only while it keeps the same token; `current.json` is checked on every visit. On a local server
+(`localhost`, `127.0.0.1`, `0.0.0.0`) the page reads a local render (`pages/enso/slides/`
+and `pages/enso/countries.json`) instead, so new slides can be checked before upload; add
+`?blob=1` to read blob from there. French country names:
 `analysis/country_names_fr.json` (NE `NAME_FR` + UN short names).
 
 To refresh after a new SEAS5 issuance (needs a current `skill_stats_grid_detrended.nc`;
@@ -79,8 +88,17 @@ the script asserts its vintage — the slide-1 correlations are cached in
 rm -f /tmp/skill_stats_grid_detrended.nc
 uv run python analysis/png_enso_slides.py --country all --force
 uv run python pipeline/sync_enso_slides.py upload     # needs the write SAS
-gh workflow run deploy-pages.yml
 ```
+
+No deploy is needed: the page reads the slides from blob. `upload` first checks that every
+listed country has all six files and that the set has at least 90% of the live countries
+(`--allow-shrink` when the list really shrank). It then writes a new version folder and
+only then `current.json`, so pages opened after the upload ends show the new set, and a
+failed upload never shows (run it again). Old version folders stay
+on blob; delete them by hand now and then. `download` fetches the live version for local
+work. On the first deploy of this setup (while the live `/enso/` still carries its own
+slides) any problem with the issuer or blob stops the deploy, so the old page stays. Once
+the live page reads blob, problems only warn (see `deploy-pages.yml`).
 
 Add `--recompute` only if the ERA5 record itself moved (new year of data).
 `pages/{png,tls,ner}-enso/` are redirect stubs kept so shared links survive.

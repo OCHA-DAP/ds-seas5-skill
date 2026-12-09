@@ -22,7 +22,7 @@ analysis/__marimo__/
 analysis/uganda_hnrp.html
 analysis/uganda_hnrp_files/
 
-# ENSO slides live on the dev blob (pipeline/sync_enso_slides.py); the deploy downloads them
+# ENSO slides live on the dev blob (pipeline/sync_enso_slides.py); /enso/ reads them from there
 pages/enso/slides/
 pages/enso/countries.json
 

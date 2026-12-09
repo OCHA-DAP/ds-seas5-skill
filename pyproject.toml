@@ -8,7 +8,7 @@ dependencies = [
     "numpy>=1.26.0",
     "pandas>=2.2.0",
     "scipy>=1.13.0",
-    "ocha-stratus>=0.1.3",
+    "ocha-stratus>=0.1.7",  # get_container_client(write=) for sync_enso_slides
     "tqdm>=4.66.0",
     "geopandas>=0.14.0",
     "plotly>=5.0.0",
