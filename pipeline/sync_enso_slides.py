@@ -16,16 +16,22 @@ Layout (one folder per upload, so a new set switches over in one step):
                                            issuance (countries.json) + "version"
 
 <version> is the upload time in UTC (YYYYMMDDTHHMMSSZ). Files in a version
-folder never change, so browsers may keep them a year; current.json is
-"no-cache". `upload` writes current.json last: until then the page keeps
-reading the previous version, and a failed upload never shows. Old version
-folders stay (a page left open still reads its version); delete them by hand.
+folder never change, so they carry a year's cache header; current.json is
+"no-cache". (The token is part of each address, so a browser reuses a file
+only while it keeps the same token: at most 23 h.) `upload` writes
+current.json last: until then the page keeps reading the previous version, so
+a failed upload never shows; a page already open keeps its version until it
+is reloaded. Old version folders stay; delete them by hand.
+
+Before it uploads, `upload` checks that every country in countries.json has
+all six files, and refuses a set with fewer than 90% of the live countries (a
+render that partly failed): pass --allow-shrink when the list really shrank.
 
 The flat files directly under enso_slides/ (*.svg, *.pdf, countries.json,
 _bundle.json) are the layout before December 2026, which the Pages deploy
 used to download. Nothing reads them once the token-issuer page is live.
 
-    uv run python pipeline/sync_enso_slides.py upload
+    uv run python pipeline/sync_enso_slides.py upload [--allow-shrink]
     uv run python pipeline/sync_enso_slides.py download [--dest DIR]
 
 Upload needs DSCI_AZ_BLOB_DEV_SAS_WRITE; download only the read SAS
@@ -43,6 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import ocha_stratus as stratus
+from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob import ContentSettings
 
 HERE = Path(__file__).resolve().parent
@@ -60,6 +67,9 @@ TYPES = {".svg": "image/svg+xml", ".pdf": "application/pdf",
 GZIP = {".svg", ".json"}              # PDFs are compressed already
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
+PER_COUNTRY = ("_slide1.svg", "_slide2.svg", ".pdf",
+               "_slide1_fr.svg", "_slide2_fr.svg", "_fr.pdf")
+MIN_SHARE = 0.9          # of the live countries, below which upload refuses
 
 
 def _files_to_upload() -> list[Path]:
@@ -97,11 +107,34 @@ def _get(name: str) -> bytes:
     return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
 
-def upload() -> None:
+def _check_complete(files: list[Path], manifest: dict,
+                    allow_shrink: bool) -> None:
+    names = {f.name for f in files}
+    isos = [c["iso3"] for c in manifest.get("countries", [])]
+    if not isos:
+        raise SystemExit(f"{MANIFEST_LOCAL} lists no countries")
+    missing = [f"{i}{sfx}" for i in isos for sfx in PER_COUNTRY
+               if f"{i}{sfx}" not in names]
+    if missing:
+        raise SystemExit(f"{len(missing)} slide files missing, e.g. "
+                         f"{', '.join(missing[:5])}: rerun the render")
+    try:
+        live = json.loads(_get(CURRENT))
+    except ResourceNotFoundError:            # first upload in this layout
+        return
+    n_live = len(live.get("countries", []))
+    if not allow_shrink and len(isos) < MIN_SHARE * n_live:
+        raise SystemExit(f"{len(isos)} countries against {n_live} live: did "
+                         "part of the render fail? Rerun it, or pass "
+                         "--allow-shrink if the list really shrank")
+
+
+def upload(allow_shrink: bool = False) -> None:
     files = _files_to_upload()
     manifest = json.loads(MANIFEST_LOCAL.read_text())
     if isinstance(manifest, list):          # older renders wrote a bare list
         manifest = {"countries": manifest}
+    _check_complete(files, manifest, allow_shrink)
     version = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     # names + sizes + hashes of the uncompressed files, so download can verify
     bundle = {
@@ -163,8 +196,11 @@ if __name__ == "__main__":
     ap.add_argument("action", choices=["upload", "download"])
     ap.add_argument("--dest", type=Path, default=LOCAL,
                     help="download target dir (default: pages/enso/slides)")
+    ap.add_argument("--allow-shrink", action="store_true",
+                    help="upload even if the set has under 90%% of the live "
+                         "countries")
     args = ap.parse_args()
     if args.action == "upload":
-        upload()
+        upload(args.allow_shrink)
     else:
         download(args.dest)

@@ -125,6 +125,7 @@
       issued: (d) => `Current forecast issued ${d}. Slides refresh with the app's monthly issuance.`,
       loading: "Loading…",
       failed: "The slides could not be loaded. Please reload the page.",
+      pdfFailed: "The PDF could not be downloaded. Please reload the page.",
     },
     fr: {
       home: "← Alertes précipitations SEAS5",
@@ -158,6 +159,7 @@
       issued: (d) => `Prévision actuelle émise en ${d}. Les diapositives suivent l'émission mensuelle de l'application.`,
       loading: "Chargement…",
       failed: "Les diapositives n'ont pas pu être chargées. Veuillez recharger la page.",
+      pdfFailed: "Le PDF n'a pas pu être téléchargé. Veuillez recharger la page.",
     },
   };
 
@@ -172,8 +174,9 @@
   // written by pipeline/sync_enso_slides.py; current.json names the live folder). The
   // team's token issuer (chd-ds-token-issuer) gives a read-only SAS for that folder alone,
   // valid 24 h, and the page loads the files straight from blob. The token is public, so
-  // it is kept in localStorage until an hour before it expires: the same addresses then
-  // let the browser reuse what it already downloaded.
+  // it is kept in localStorage until an hour before it expires (at most 23 h). The token
+  // is part of each file's address, so the browser reuses a file it already downloaded
+  // only while it keeps the same token.
   // On a local server the page reads a local render (pages/enso/slides/ and
   // pages/enso/countries.json) so new slides can be checked before upload; add ?blob=1
   // to read blob instead.
@@ -184,6 +187,8 @@
   let tok = null;
   let tokPending = null;
   let version = null;   // the live version folder, from current.json
+  let ready = false;    // the list of countries is loaded
+  let loadFailed = false;
 
   function dropToken() {
     tok = null;
@@ -197,7 +202,8 @@
     if (tok && Date.now() < tok.until) return tok;
     if (!tokPending) {
       tokPending = (async () => {
-        const r = await fetch(ISSUER, { cache: "no-store" });
+        const r = await fetch(ISSUER, { cache: "no-store",
+          ...(AbortSignal.timeout ? { signal: AbortSignal.timeout(20000) } : {}) });
         if (!r.ok) throw new Error(`token issuer ${r.status}`);
         const t = await r.json();
         const exp = Date.parse(t.expires);
@@ -214,12 +220,13 @@
   const blobUrl = (t, name) =>
     `${t.base}${name === "current.json" ? name : `${version}/${name}`}?${t.sas}`;
   // Fetch one file of the slide set. A 403 means the token expired or was revoked:
-  // get a new one and try once more.
+  // get a new one (unless another request already did) and try once more.
   async function blobFetch(name) {
     if (LOCAL) return fetch(name === "current.json" ? "countries.json" : `slides/${name}`);
     for (let i = 0; ; i++) {
-      const r = await fetch(blobUrl(await token(), name));
-      if (r.status === 403 && i === 0) { dropToken(); continue; }
+      const t = await token();
+      const r = await fetch(blobUrl(t, name));
+      if (r.status === 403 && i === 0) { if (tok === t) dropToken(); continue; }
       return r;
     }
   }
@@ -243,26 +250,34 @@
     $("lang-fr").setAttribute("aria-pressed", String(lang === "fr"));
     document.title = t.pageTitle;
   }
-  applyStatic();
-  $("issued").textContent = STR[lang].loading;
+  // The language buttons work from the start: before the list of countries is in,
+  // they switch the static text (and the loading or failure line).
+  function setLang(L) {
+    lang = L;
+    if (ready) { show(current); syncUrl(); return; }
+    applyStatic();
+    $("issued").textContent = loadFailed ? STR[lang].failed : STR[lang].loading;
+  }
+  $("lang-en").addEventListener("click", () => setLang("en"));
+  $("lang-fr").addEventListener("click", () => setLang("fr"));
+  setLang(lang);
 
-  let manifest;
+  let manifest, countries;
   try {
     const r = await blobFetch("current.json");
     if (!r.ok) throw new Error(String(r.status));
     manifest = await r.json();
+    countries = Array.isArray(manifest) ? manifest : manifest.countries;
+    if (!Array.isArray(countries) || !countries.length) throw new Error("no countries listed");
     version = manifest.version || null;
     if (!LOCAL && !version) throw new Error("current.json names no version");
   } catch (e) {
     console.error("ENSO slides: list of countries", e);
-    const failed = () => { applyStatic(); $("issued").textContent = STR[lang].failed; };
-    failed();
-    for (const L of ["en", "fr"]) {
-      $(`lang-${L}`).addEventListener("click", () => { lang = L; failed(); });
-    }
+    dropToken();   // a reload then asks the issuer again
+    loadFailed = true;
+    setLang(lang);
     return;
   }
-  const countries = manifest.countries || manifest;
   const cname = (c) => (lang === "fr" && c.name_fr) ? c.name_fr : c.name;
   function fillDropdown() {
     sel.innerHTML = "";
@@ -325,14 +340,29 @@
     inline($("slide1"), `${iso3}_slide1${sfx}.svg`);
     inline($("slide2"), `${iso3}_slide2${sfx}.svg`);
     const pdf = $("pdf");
-    pdf.dataset.file = `${iso3}${sfx}.pdf`;
+    const file = `${iso3}${sfx}.pdf`;
+    pdf.dataset.file = file;
     pdf.setAttribute("download", `enso_${iso3}${sfx}.pdf`);
-    pdf.href = LOCAL ? `slides/${pdf.dataset.file}` : (tok ? blobUrl(tok, pdf.dataset.file) : "#");
     pdf.hidden = false;
+    if (LOCAL) { pdf.href = `slides/${file}`; return; }
+    // The click handler builds its own address; this one is for right-click and copy-link
+    // (it stops working when the token expires, within 24 h).
+    pdf.href = tok ? blobUrl(tok, file) : "#";
+    token().then((t) => { if (pdf.dataset.file === file) pdf.href = blobUrl(t, file); })
+      .catch(() => { /* the slides show the failure */ });
   }
 
+  let pdfTimer = 0;
+  function pdfFailed() {
+    const a = $("pdf");
+    a.textContent = STR[lang].pdfFailed;
+    clearTimeout(pdfTimer);
+    pdfTimer = setTimeout(() => { a.textContent = STR[lang].pdf; }, 6000);
+  }
+  const tokFresh = () => tok && Date.now() < tok.until;
   // A browser ignores `download` on a file from another site (blob storage), so
-  // fetch the PDF and save it under its name. If that fails, go to the file itself.
+  // fetch the PDF and save it under its name. If the browser cannot fetch it (network,
+  // or a browser that refuses), go to the file itself; if blob says no, say so.
   $("pdf").addEventListener("click", async (ev) => {
     if (LOCAL) return;
     ev.preventDefault();
@@ -340,9 +370,16 @@
     const file = a.dataset.file;
     const saveAs = a.getAttribute("download");
     if (!file) return;
+    let r;
     try {
-      const r = await blobFetch(file);
-      if (!r.ok) throw new Error(String(r.status));
+      r = await blobFetch(file);
+    } catch (e) {
+      console.error("ENSO slides: PDF", e);
+      if (tokFresh()) location.assign(blobUrl(tok, file)); else pdfFailed();
+      return;
+    }
+    if (!r.ok) { console.error("ENSO slides: PDF", r.status); pdfFailed(); return; }
+    try {
       const u = URL.createObjectURL(await r.blob());
       const tmp = document.createElement("a");
       tmp.href = u;
@@ -353,14 +390,13 @@
       setTimeout(() => URL.revokeObjectURL(u), 60000);
     } catch (e) {
       console.error("ENSO slides: PDF", e);
-      try { location.assign(blobUrl(await token(), file)); } catch { /* nothing more to try */ }
+      if (tokFresh()) location.assign(blobUrl(tok, file)); else pdfFailed();
     }
   });
 
   sel.addEventListener("change", () => { show(sel.value); syncUrl(); });
-  $("lang-en").addEventListener("click", () => { lang = "en"; show(current); syncUrl(); });
-  $("lang-fr").addEventListener("click", () => { lang = "fr"; show(current); syncUrl(); });
 
+  ready = true;
   const fromUrl = (params.get("country") || "").toUpperCase();
   show(valid.has(fromUrl) ? fromUrl : (valid.has("AFG") ? "AFG" : countries[0].iso3));
   if (fromUrl || lang !== "en") syncUrl();
