@@ -3,9 +3,12 @@
 The slides (~700 MB of per-country SVGs + PDFs + countries.json) are too heavy
 to live in git, so pages/enso/slides/ is gitignored and the bundle lives in the
 dev `projects` container under {PROJECT_PREFIX}/processed/enso_slides/. The
-Pages deploy workflow runs `download` to place them into the site artifact
-(modality (a) of the KB's static-data-apps page, with blob as the durable
-store); after re-rendering locally, run `upload` to publish a new bundle.
+/enso/ page reads them straight from there through the team's token issuer
+(chd-ds-token-issuer, app `seas5-skill`, tier `enso-slides`: a read-only SAS
+for this folder alone), so they are not in the Pages artifact and `upload` is
+live as soon as it ends: the slides go first, then countries.json (the page's
+list of countries and issuance), then the bundle manifest. `download` is for
+local work only.
 
     uv run python pipeline/sync_enso_slides.py upload
     uv run python pipeline/sync_enso_slides.py download [--dest DIR]
@@ -59,10 +62,14 @@ def upload() -> None:
                                  stage="dev", container_name="projects")
         return f.name
 
+    # The page reads these files live, so countries.json (which names the
+    # issuance) goes up only after every slide is in place.
+    slides = [f for f in files if f != MANIFEST_LOCAL]
     with ThreadPoolExecutor(WORKERS) as ex:
-        for i, name in enumerate(ex.map(_up, files), 1):
+        for i, name in enumerate(ex.map(_up, slides), 1):
             if i % 100 == 0:
-                print(f"  {i}/{len(files)}")
+                print(f"  {i}/{len(slides)}")
+    _up(MANIFEST_LOCAL)
     stratus.upload_blob_data(json.dumps(bundle).encode(),
                              f"{BLOB_PREFIX}_bundle.json",
                              stage="dev", container_name="projects")

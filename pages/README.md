@@ -66,9 +66,13 @@ directly to update.
 selection and language land in `?country=ISO3&lang=fr`) over per-country slide pairs —
 inline SVGs with selectable text plus vector PDFs, EN + FR. **The slides are not in
 git**: ~700 MB of `{ISO3}_slide{1,2}[_fr].svg` + `{ISO3}[_fr].pdf` + `countries.json`
-live on the dev `projects` blob under `ds-seas5-skill/processed/enso_slides/`, and the
-Pages deploy downloads them into the artifact (`pipeline/sync_enso_slides.py download`,
-using the repo's `DSCI_AZ_BLOB_DEV_SAS` secret). French country names:
+live on the dev `projects` blob under `ds-seas5-skill/processed/enso_slides/`. The page
+reads them straight from there: it asks the team's token issuer (`chd-ds-token-issuer`,
+`?app=seas5-skill&tier=enso-slides`) for a read-only SAS for that folder alone, valid 24 h,
+then loads `countries.json` and each slide from blob. They are not in the Pages artifact,
+which keeps the site small. On `localhost` the page reads a local render
+(`pages/enso/slides/` and `pages/enso/countries.json`) instead, so new slides can be
+checked before upload. French country names:
 `analysis/country_names_fr.json` (NE `NAME_FR` + UN short names).
 
 To refresh after a new SEAS5 issuance (needs a current `skill_stats_grid_detrended.nc`;
@@ -78,9 +82,12 @@ the script asserts its vintage — the slide-1 correlations are cached in
 ```bash
 rm -f /tmp/skill_stats_grid_detrended.nc
 uv run python analysis/png_enso_slides.py --country all --force
-uv run python pipeline/sync_enso_slides.py upload     # needs the write SAS
-gh workflow run deploy-pages.yml
+uv run python pipeline/sync_enso_slides.py upload     # needs the write SAS; live when it ends
 ```
+
+No deploy is needed: the page reads the slides from blob. `upload` writes the slides
+first and `countries.json` last, so the issuance label changes only once every slide is
+in place.
 
 Add `--recompute` only if the ERA5 record itself moved (new year of data).
 `pages/{png,tls,ner}-enso/` are redirect stubs kept so shared links survive.
