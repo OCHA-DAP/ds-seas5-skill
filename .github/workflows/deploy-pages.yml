@@ -82,18 +82,31 @@ jobs:
           test -f site/app/data/hnrp_drought.json && test -f site/app/raster/data/meta.json
           test -f site/app/cma/data/skill_matrix.json
           test -f site/enso/index.html
-          test ! -e site/enso/slides   # the slides are read from blob, never from the artifact
-      # /enso/ reads its slides from blob through the token issuer. Warn (don't block the
-      # deploy of everything else) if they can't be read that way.
+      # /enso/ reads its slides from blob through the token issuer. A setup that is
+      # missing (the issuer does not know the app, or blob has no current.json) stops the
+      # deploy, so the live site keeps working; anything that may pass (issuer down,
+      # time-out) only warns, so the monthly forecast still goes out.
       - name: Check the ENSO slides answer through the token issuer
         run: |
-          t=$(curl -sf "https://chd-ds-token-issuer.azurewebsites.net/api/token?app=seas5-skill&tier=enso-slides") \
-            || { echo "::warning::token issuer gave no token for seas5-skill/enso-slides: /enso/ will show no slides"; exit 0; }
-          base=$(jq -r '.base_url + "/" + .platinum_dir' <<<"$t"); sas=$(jq -r .sas <<<"$t")
-          for f in countries.json NER_slide1.svg NER_fr.pdf; do
-            curl -sfI -o /dev/null "$base/$f?$sas" \
-              || echo "::warning::$f is not readable from blob through the token issuer"
+          warn() { echo "::warning::$1"; exit 0; }
+          fail() { echo "::error::$1"; exit 1; }
+          get() { curl -s --max-time 30 --retry 2 --compressed -o "$1" -w '%{http_code}' "$2"; }
+          code=$(get tok.json "https://chd-ds-token-issuer.azurewebsites.net/api/token?app=seas5-skill&tier=enso-slides") \
+            || warn "the token issuer did not answer: /enso/ shows no slides until it does"
+          [ "$code" = 400 ] && fail "the token issuer does not know seas5-skill/enso-slides: deploy its allow-list entry (ds-geospatial-impact-estimates, token-issuer/) before this site"
+          [ "$code" = 200 ] || warn "the token issuer answered $code"
+          base=$(jq -er '.base_url + "/" + .platinum_dir' tok.json 2>/dev/null) \
+            && sas=$(jq -er .sas tok.json 2>/dev/null) \
+            || warn "the token issuer's reply was not a token"
+          code=$(get current.json "$base/current.json?$sas") || warn "blob did not answer"
+          [ "$code" = 404 ] && fail "no current.json on blob: run pipeline/sync_enso_slides.py upload"
+          [ "$code" = 200 ] || warn "current.json answered $code"
+          ver=$(jq -er .version current.json 2>/dev/null) || fail "current.json names no version"
+          for f in NER_slide1.svg NER_fr.pdf; do
+            code=$(curl -s --max-time 30 --retry 2 -I -o /dev/null -w '%{http_code}' "$base/$ver/$f?$sas") || code=none
+            [ "$code" = 200 ] || echo "::warning::$ver/$f answered $code through the token issuer"
           done
+          rm -f tok.json current.json
       - uses: actions/configure-pages@v5
         with:
           enablement: true

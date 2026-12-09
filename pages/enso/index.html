@@ -35,6 +35,7 @@
          background: #1e795f; color: #fff; font-weight: 500; font-size: 14px;
          text-decoration: none; }
   .pdf:hover { background: #16604b; }
+  .pdf[hidden] { display: none; }
   .lang { margin-left: auto; display: flex; gap: 4px; }
   .lang button { font: 600 12.5px 'Roboto', system-ui, sans-serif; padding: 6px 10px;
     border: 1px solid #c9ced3; background: #fff; color: #555; border-radius: 4px;
@@ -67,7 +68,7 @@
   <header class="top">
     <h1 id="h1">ENSO &amp; the seasonal forecast</h1>
     <select id="country" aria-label="Country"></select>
-    <a class="pdf" id="pdf" href="#" download>Download PDF</a>
+    <a class="pdf" id="pdf" href="#" download hidden>Download PDF</a>
     <span class="lang" role="group" aria-label="Language">
       <button id="lang-en" aria-pressed="true">EN</button>
       <button id="lang-fr" aria-pressed="false">FR</button>
@@ -162,44 +163,103 @@
 
   const $ = (id) => document.getElementById(id);
   const sel = $("country");
-  let lang = "en";
+  const params = new URLSearchParams(location.search);
+  let lang = (params.get("lang") || "").toLowerCase() === "fr" ? "fr" : "en";
   let current = null;
-  if ((new URLSearchParams(location.search).get("lang") || "").toLowerCase() === "fr") lang = "fr";
 
   // The slides (~730 MB of SVG + PDF) are too big for the site, so they stay on blob
-  // storage (dev `projects`, ds-seas5-skill/processed/enso_slides/, written by
-  // pipeline/sync_enso_slides.py). The team's token issuer (chd-ds-token-issuer) gives
-  // a read-only SAS for that folder alone, valid 24 h; files load straight from blob.
-  // On localhost the page reads a local render (pages/enso/slides/ + countries.json)
-  // instead, so new slides can be checked before upload.
+  // storage (dev `projects`, ds-seas5-skill/processed/enso_slides/, one folder per upload,
+  // written by pipeline/sync_enso_slides.py; current.json names the live folder). The
+  // team's token issuer (chd-ds-token-issuer) gives a read-only SAS for that folder alone,
+  // valid 24 h, and the page loads the files straight from blob. The token is public, so
+  // it is kept in localStorage until an hour before it expires: the same addresses then
+  // let the browser reuse what it already downloaded.
+  // On a local server the page reads a local render (pages/enso/slides/ and
+  // pages/enso/countries.json) so new slides can be checked before upload; add ?blob=1
+  // to read blob instead.
   const ISSUER = "https://chd-ds-token-issuer.azurewebsites.net/api/token?app=seas5-skill&tier=enso-slides";
-  const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+  const LOCAL = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"].includes(location.hostname)
+    && params.get("blob") !== "1";
+  const TOKEN_KEY = "seas5-enso-token";
   let tok = null;
+  let tokPending = null;
+  let version = null;   // the live version folder, from current.json
+
+  function dropToken() {
+    tok = null;
+    try { localStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ }
+  }
   async function token() {
+    if (!tok) {
+      try { tok = JSON.parse(localStorage.getItem(TOKEN_KEY)); } catch { tok = null; }
+      if (!tok || !tok.base || !tok.sas || !tok.until) tok = null;
+    }
     if (tok && Date.now() < tok.until) return tok;
-    const r = await fetch(ISSUER, { cache: "no-store" });
-    if (!r.ok) throw new Error(`token issuer ${r.status}`);
-    const t = await r.json();
-    const exp = Date.parse(t.expires);
-    // re-fetch an hour before expiry
-    tok = { base: `${t.base_url}/${t.platinum_dir}/`, sas: t.sas,
-            until: (Number.isNaN(exp) ? Date.now() + 24 * 3600e3 : exp) - 3600e3 };
-    return tok;
+    if (!tokPending) {
+      tokPending = (async () => {
+        const r = await fetch(ISSUER, { cache: "no-store" });
+        if (!r.ok) throw new Error(`token issuer ${r.status}`);
+        const t = await r.json();
+        const exp = Date.parse(t.expires);
+        if (!t.sas || !t.base_url || !t.platinum_dir || Number.isNaN(exp)) {
+          throw new Error("token issuer: unexpected reply");
+        }
+        tok = { base: `${t.base_url}/${t.platinum_dir}/`, sas: t.sas, until: exp - 3600e3 };
+        try { localStorage.setItem(TOKEN_KEY, JSON.stringify(tok)); } catch { /* storage blocked */ }
+        return tok;
+      })().finally(() => { tokPending = null; });
+    }
+    return tokPending;
   }
-  async function fileUrl(name) {
-    if (LOCAL) return name === "countries.json" ? name : `slides/${name}`;
-    const t = await token();
-    return `${t.base}${name}?${t.sas}`;
+  const blobUrl = (t, name) =>
+    `${t.base}${name === "current.json" ? name : `${version}/${name}`}?${t.sas}`;
+  // Fetch one file of the slide set. A 403 means the token expired or was revoked:
+  // get a new one and try once more.
+  async function blobFetch(name) {
+    if (LOCAL) return fetch(name === "current.json" ? "countries.json" : `slides/${name}`);
+    for (let i = 0; ; i++) {
+      const r = await fetch(blobUrl(await token(), name));
+      if (r.status === 403 && i === 0) { dropToken(); continue; }
+      return r;
+    }
   }
+
+  // Text that needs no slide data goes up at once, so the page reads properly while
+  // the list of countries loads (or if it fails).
+  function applyStatic() {
+    const t = STR[lang];
+    document.documentElement.lang = lang;
+    $("home").textContent = t.home;
+    $("h1").innerHTML = t.h1.replace("&", "&amp;");
+    $("sub").innerHTML = t.sub;
+    $("h2a").textContent = t.h2a;
+    $("h2b").textContent = t.h2b;
+    $("cap1").innerHTML = t.cap1;
+    $("cap2").innerHTML = t.cap2;
+    $("pdf").textContent = t.pdf;
+    $("meta").innerHTML = t.meta;
+    sel.setAttribute("aria-label", t.countryLabel);
+    $("lang-en").setAttribute("aria-pressed", String(lang === "en"));
+    $("lang-fr").setAttribute("aria-pressed", String(lang === "fr"));
+    document.title = t.pageTitle;
+  }
+  applyStatic();
+  $("issued").textContent = STR[lang].loading;
 
   let manifest;
   try {
-    const r = await fetch(await fileUrl("countries.json"));
+    const r = await blobFetch("current.json");
     if (!r.ok) throw new Error(String(r.status));
     manifest = await r.json();
+    version = manifest.version || null;
+    if (!LOCAL && !version) throw new Error("current.json names no version");
   } catch (e) {
-    console.error("ENSO slides: manifest", e);
-    $("issued").textContent = STR[lang].failed;
+    console.error("ENSO slides: list of countries", e);
+    const failed = () => { applyStatic(); $("issued").textContent = STR[lang].failed; };
+    failed();
+    for (const L of ["en", "fr"]) {
+      $(`lang-${L}`).addEventListener("click", () => { lang = L; failed(); });
+    }
     return;
   }
   const countries = manifest.countries || manifest;
@@ -219,31 +279,20 @@
   const valid = new Set(countries.map((c) => c.iso3));
 
   function applyLang() {
+    applyStatic();
     const t = STR[lang];
-    document.documentElement.lang = lang;
-    $("home").textContent = t.home;
-    $("h1").innerHTML = t.h1.replace("&", "&amp;");
-    $("sub").innerHTML = t.sub;
-    $("h2a").textContent = t.h2a;
-    $("h2b").textContent = t.h2b;
-    $("cap1").innerHTML = t.cap1;
-    $("cap2").innerHTML = t.cap2;
-    $("pdf").textContent = t.pdf;
-    $("meta").innerHTML = t.meta;
     const iss = manifest.issued;
     $("issued").textContent = iss ? t.issued(iss[lang] || iss.en) : "";
-    sel.setAttribute("aria-label", t.countryLabel);
-    $("lang-en").setAttribute("aria-pressed", String(lang === "en"));
-    $("lang-fr").setAttribute("aria-pressed", String(lang === "fr"));
     fillDropdown();
     const c = countries.find((x) => x.iso3 === current);
-    document.title = c ? `${cname(c)} — ${t.titleSuffix}` : t.pageTitle;
+    if (c) document.title = `${cname(c)} — ${t.titleSuffix}`;
   }
 
   function syncUrl() {
     const q = new URLSearchParams();
     if (current) q.set("country", current);
     if (lang !== "en") q.set("lang", lang);
+    if (params.get("blob") === "1") q.set("blob", "1");
     history.replaceState(null, "", `${location.pathname}?${q.toString()}`);
   }
 
@@ -251,68 +300,60 @@
   // HTML. A generation token guards against out-of-order fetches on fast
   // country/language switching.
   let gen = 0;
-  async function inline(el, url) {
+  async function inline(el, name) {
     const g = String(++gen);
     el.dataset.gen = g;
     el.dataset.loading = STR[lang].loading;
     el.classList.add("loading");
     try {
-      const r = await fetch(url);
+      const r = await blobFetch(name);
       if (!r.ok) throw new Error(String(r.status));
       const svg = await r.text();
       if (el.dataset.gen === g) el.innerHTML = svg;
-    } catch {
-      if (el.dataset.gen === g) el.innerHTML = "";
+    } catch (e) {
+      console.error("ENSO slides:", name, e);
+      if (el.dataset.gen === g) el.textContent = STR[lang].failed;
     } finally {
       if (el.dataset.gen === g) el.classList.remove("loading");
     }
   }
-  let showGen = 0;
-  async function show(iso3) {
-    const sg = ++showGen;
+  function show(iso3) {
     current = iso3;
     sel.value = iso3;
     const sfx = lang === "fr" ? "_fr" : "";
     applyLang();
-    let u1, u2, up;
-    try {
-      [u1, u2, up] = await Promise.all([
-        fileUrl(`${iso3}_slide1${sfx}.svg`),
-        fileUrl(`${iso3}_slide2${sfx}.svg`),
-        fileUrl(`${iso3}${sfx}.pdf`),
-      ]);
-    } catch (e) {
-      console.error("ENSO slides: token", e);
-      if (sg === showGen) $("issued").textContent = STR[lang].failed;
-      return;
-    }
-    if (sg !== showGen) return;
-    inline($("slide1"), u1);
-    inline($("slide2"), u2);
-    $("pdf").href = up;
-    $("pdf").setAttribute("download", `enso_${iso3}${sfx}.pdf`);
+    inline($("slide1"), `${iso3}_slide1${sfx}.svg`);
+    inline($("slide2"), `${iso3}_slide2${sfx}.svg`);
+    const pdf = $("pdf");
+    pdf.dataset.file = `${iso3}${sfx}.pdf`;
+    pdf.setAttribute("download", `enso_${iso3}${sfx}.pdf`);
+    pdf.href = LOCAL ? `slides/${pdf.dataset.file}` : (tok ? blobUrl(tok, pdf.dataset.file) : "#");
+    pdf.hidden = false;
   }
 
   // A browser ignores `download` on a file from another site (blob storage), so
-  // fetch the PDF and save it under its name; if that fails, open it instead.
+  // fetch the PDF and save it under its name. If that fails, go to the file itself.
   $("pdf").addEventListener("click", async (ev) => {
     if (LOCAL) return;
     ev.preventDefault();
     const a = $("pdf");
-    if (a.getAttribute("href") === "#") return;   // slides not loaded yet
+    const file = a.dataset.file;
+    const saveAs = a.getAttribute("download");
+    if (!file) return;
     try {
-      const r = await fetch(a.href);
+      const r = await blobFetch(file);
       if (!r.ok) throw new Error(String(r.status));
       const u = URL.createObjectURL(await r.blob());
       const tmp = document.createElement("a");
       tmp.href = u;
-      tmp.download = a.getAttribute("download");
+      tmp.download = saveAs;
       document.body.appendChild(tmp);
       tmp.click();
       tmp.remove();
       setTimeout(() => URL.revokeObjectURL(u), 60000);
-    } catch {
-      window.open(a.href, "_blank", "noopener");
+    } catch (e) {
+      console.error("ENSO slides: PDF", e);
+      try { location.assign(blobUrl(await token(), file)); } catch { /* nothing more to try */ }
     }
   });
 
@@ -320,7 +361,6 @@
   $("lang-en").addEventListener("click", () => { lang = "en"; show(current); syncUrl(); });
   $("lang-fr").addEventListener("click", () => { lang = "fr"; show(current); syncUrl(); });
 
-  const params = new URLSearchParams(location.search);
   const fromUrl = (params.get("country") || "").toUpperCase();
   show(valid.has(fromUrl) ? fromUrl : (valid.has("AFG") ? "AFG" : countries[0].iso3));
   if (fromUrl || lang !== "en") syncUrl();
